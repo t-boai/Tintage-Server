@@ -885,3 +885,39 @@ export const cancelSellerOrder = async (
     session.endSession();
   }
 };
+
+export const getOrderDetails = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const sellerId = req.account?.id;
+    const { id: subOrderId } = req.params;
+
+    if (!sellerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res.status(400).json({ code: "error", message: "Yêu cầu không hợp lệ." });
+      return;
+    }
+
+    const subOrder = await SubOrder.findOne({
+      _id: subOrderId,
+      sellerId: sellerId,
+    }).lean();
+
+    if (!subOrder) {
+      res
+        .status(404)
+        .json({ code: "error", message: "Không tìm thấy đơn hàng." });
+      return;
+    }
+
+    res.status(200).json({
+      code: "success",
+      message: "Lấy chi tiết đơn hàng thành công.",
+      data: subOrder,
+    });
+  } catch (error) {
+    console.error("Lỗi khi lấy chi tiết đơn hàng:", error);
+    res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
+  }
+};

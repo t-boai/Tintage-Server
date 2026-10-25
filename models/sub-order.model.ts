@@ -17,6 +17,7 @@ const SubOrderSchema = new Schema<ISubOrder>(
       ref: "AccountUser",
       required: true,
     },
+
     items: [
       {
         productId: { type: Schema.Types.ObjectId, ref: "Product" },
@@ -28,14 +29,37 @@ const SubOrderSchema = new Schema<ISubOrder>(
       },
     ],
 
+    shippingAddress: {
+      fullName: { type: String, required: true },
+      phone: { type: String, required: true },
+      addressLine: { type: String, required: true },
+      province: { type: String, required: true },
+      district: { type: String, required: true },
+      ward: { type: String, required: true },
+    },
+
     financials: {
       shopSubTotal: { type: Number, required: true },
       shippingFee: { type: Number, required: true },
       shippingDiscount: { type: Number, default: 0 },
       finalShippingFee: { type: Number, required: true },
+      platformFee: { type: Number, default: 0 },
+      netAmount: { type: Number, default: 0 },
+      settlementStatus: {
+        type: String,
+        enum: ["PENDING", "HOLD", "SETTLED"],
+        default: "PENDING",
+      },
     },
 
     shippingMethod: { type: String, required: true },
+
+    shippingDetails: {
+      trackingCode: { type: String, default: "" },
+      provider: { type: String, default: "GHTK" },
+      estimatedDelivery: { type: Date },
+    },
+
     note: { type: String, default: "" },
     status: {
       type: String,
@@ -44,12 +68,26 @@ const SubOrderSchema = new Schema<ISubOrder>(
         "PREPARING",
         "SHIPPING",
         "DELIVERED",
+        "COMPLETED",
         "CANCELLED",
         "RETURNED",
       ],
       default: "PENDING",
     },
     cancelReason: { type: String, default: "" },
+
+    statusHistory: [
+      {
+        status: { type: String, required: true },
+        actionBy: {
+          type: String,
+          enum: ["SELLER", "BUYER", "SYSTEM", "ADMIN"],
+          required: true,
+        },
+        reason: { type: String, default: "" },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true },
 );

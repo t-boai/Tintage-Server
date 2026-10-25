@@ -56,4 +56,10 @@ router.patch(
   sellerControllers.cancelSellerOrder,
 );
 
+router.get(
+  "/orders/:id",
+  authMiddleWare.verifyToken,
+  sellerControllers.getOrderDetails,
+);
+
 export default router;
