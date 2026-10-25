@@ -209,22 +209,55 @@ export const placeOrder = async (
         { session: dbSession },
       );
 
-      const subOrdersToInsert = sessionData.subOrders.map((sub: any) => ({
-        orderId: createdOrder._id,
-        orderCode,
-        buyerId: userId,
-        sellerId: sub.sellerInfo.id,
-        items: sub.items,
-        financials: {
-          shopSubTotal: sub.shopSubTotal,
-          shippingFee: sub.shippingFee,
-          shippingDiscount: sub.shippingDiscount,
-          finalShippingFee: sub.finalShippingFee,
-        },
-        shippingMethod: sub.shippingMethod,
-        note: notes?.[sub.sellerInfo.id] || "",
-        status: "PENDING",
-      }));
+      const snapshotShippingAddress = {
+        fullName: sessionData.shippingAddress.fullName,
+        phone: sessionData.shippingAddress.phone,
+        province: sessionData.shippingAddress.province,
+        district: sessionData.shippingAddress.district,
+        ward: sessionData.shippingAddress.ward,
+        addressLine:
+          sessionData.shippingAddress.addressLine ||
+          sessionData.shippingAddress.fullAddress ||
+          sessionData.shippingAddress.street ||
+          "",
+      };
+
+      const PLATFORM_FEE_RATE = 0.03;
+
+      const subOrdersToInsert = sessionData.subOrders.map((sub: any) => {
+        const shopSubTotal = sub.shopSubTotal || 0;
+        const shippingFee = sub.shippingFee || 0;
+        const shippingDiscount = sub.shippingDiscount || 0;
+        const finalShippingFee = Math.max(0, shippingFee - shippingDiscount);
+
+        const platformFee = Math.round(shopSubTotal * PLATFORM_FEE_RATE);
+
+        const netAmount = Math.max(
+          0,
+          shopSubTotal + finalShippingFee - platformFee,
+        );
+
+        return {
+          orderId: createdOrder._id,
+          orderCode,
+          buyerId: userId,
+          sellerId: sub.sellerInfo.id,
+          items: sub.items,
+          financials: {
+            shopSubTotal: shopSubTotal,
+            shippingFee: shippingFee,
+            shippingDiscount: shippingDiscount,
+            finalShippingFee: finalShippingFee,
+            platformFee: platformFee,
+            netAmount: netAmount,
+            settlementStatus: "PENDING",
+          },
+          shippingMethod: sub.shippingMethod,
+          shippingAddress: snapshotShippingAddress,
+          note: notes?.[sub.sellerInfo.id] || "",
+          status: "PENDING",
+        };
+      });
 
       await Promise.all([
         SubOrder.insertMany(subOrdersToInsert, { session: dbSession }),
@@ -250,10 +283,23 @@ export const placeOrder = async (
       ]);
     });
   } catch (error: any) {
+    console.error("[CRITICAL ERROR] Place Order failed:", error);
     dbSession.endSession();
     await redisClient
       .eval(SAFE_UNLOCK_LUA, { keys: [lockKey], arguments: [lockIdentifier] })
       .catch(console.error);
+
+    if (error.name === "ValidationError") {
+      const errorMessages = Object.values(error.errors).map(
+        (e: any) => e.message,
+      );
+      res.status(400).json({
+        code: "VALIDATION_ERROR",
+        message: "Dữ liệu đơn hàng không hợp lệ.",
+        details: errorMessages,
+      });
+      return;
+    }
 
     if (error.message.startsWith("OUT_OF_STOCK_")) {
       const productName = error.message.replace("OUT_OF_STOCK_", "");
