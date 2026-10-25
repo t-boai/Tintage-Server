@@ -646,3 +646,242 @@ export const getSellerOrders = async (
     res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
   }
 };
+
+export const confirmSellerOrder = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  const session = await mongoose.startSession();
+
+  try {
+    const sellerId = req.account?.id;
+    const { id: subOrderId } = req.params;
+
+    if (!sellerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res.status(400).json({ code: "error", message: "Yêu cầu không hợp lệ." });
+      return;
+    }
+
+    const lockKey = `lock:suborder:${subOrderId}`;
+    const isLocked = await redisClient.set(lockKey, "LOCKED", {
+      NX: true,
+      EX: 10,
+    });
+
+    if (!isLocked) {
+      res.status(429).json({
+        code: "error",
+        message: "Hệ thống đang xử lý đơn này, vui lòng thử lại sau.",
+      });
+      return;
+    }
+
+    try {
+      // lấy thông tin kho của user
+      const seller = await AccountUser.findById(sellerId)
+        .select("address phone fullName")
+        .lean();
+
+      if (!seller || !seller.address || seller.address.length === 0) {
+        res.status(400).json({
+          code: "error",
+          message:
+            "Vui lòng cập nhật Địa chỉ kho hàng trong Hồ sơ trước khi xác nhận đơn.",
+        });
+        return;
+      }
+
+      const addresses = seller.address as any[];
+      const pickupAddress =
+        addresses.find((addr) => addr.isDefault) || addresses[0];
+
+      session.startTransaction();
+
+      // check đơn hàng
+      const subOrder = await SubOrder.findOne({
+        _id: subOrderId,
+        sellerId: sellerId,
+        status: "PENDING",
+      }).session(session);
+
+      if (!subOrder) {
+        throw new Error(
+          "Không thể xác nhận: Đơn hàng không tồn tại hoặc Buyer đã hủy.",
+        );
+      }
+
+      // gọi api ghtk tạo mã vận đơn
+      const sellerAddressInfo = {
+        fullName: pickupAddress.fullName || seller.fullName || "Tintage Seller",
+        phone: pickupAddress.phone || seller.phone,
+        addressLine:
+          pickupAddress.street ||
+          pickupAddress.fullAddress ||
+          "Chưa cập nhật số nhà",
+        province: pickupAddress.province,
+        district: pickupAddress.district,
+        ward: pickupAddress.ward,
+      };
+
+      const ghtkResult = await createGHTKOrder(subOrder, sellerAddressInfo);
+
+      // cập nhật trạng thái và ghi log
+      subOrder.status = "PREPARING";
+
+      subOrder.shippingDetails = {
+        trackingCode: ghtkResult.trackingCode,
+        provider: "GHTK",
+        estimatedDelivery: ghtkResult.estimatedDelivery,
+      };
+
+      subOrder.statusHistory.push({
+        status: "PREPARING",
+        actionBy: "SELLER",
+        reason: "Người bán đã xác nhận đơn và tạo mã vận đơn GHTK",
+        createdAt: new Date(),
+      });
+
+      await subOrder.save({ session });
+      await session.commitTransaction();
+
+      res.status(200).json({
+        code: "success",
+        message: "Xác nhận đơn thành công! Đã tạo mã vận đơn GHTK.",
+        data: {
+          trackingCode: ghtkResult.trackingCode,
+          status: subOrder.status,
+          estimatedDelivery: ghtkResult.estimatedDelivery,
+        },
+      });
+    } catch (innerError: any) {
+      await session.abortTransaction();
+      throw innerError;
+    } finally {
+      await redisClient.del(lockKey);
+    }
+  } catch (error: any) {
+    console.error("[Confirm Seller Order Error]:", error);
+
+    const isClientError =
+      error.message.includes("không tồn tại") ||
+      error.message.includes("Vui lòng cập nhật") ||
+      error.message.includes("GHTK") ||
+      error.message.includes("Không thể xác nhận");
+
+    if (!res.headersSent) {
+      res.status(isClientError ? 400 : 500).json({
+        code: "error",
+        message: error.message || "Lỗi hệ thống Server.",
+      });
+    }
+  } finally {
+    session.endSession();
+  }
+};
+
+export const cancelSellerOrder = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  const session = await mongoose.startSession();
+
+  try {
+    const sellerId = req.account?.id;
+    const { id: subOrderId } = req.params;
+    const { cancelReason } = req.body;
+
+    if (!sellerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res.status(400).json({ code: "error", message: "Yêu cầu không hợp lệ." });
+      return;
+    }
+
+    if (
+      !cancelReason ||
+      typeof cancelReason !== "string" ||
+      cancelReason.trim().length < 5
+    ) {
+      res.status(400).json({
+        code: "error",
+        message: "Vui lòng nhập lý do hủy chi tiết (ít nhất 5 ký tự).",
+      });
+      return;
+    }
+
+    const lockKey = `lock:suborder:${subOrderId}`;
+    const isLocked = await redisClient.set(lockKey, "LOCKED", {
+      NX: true,
+      EX: 10,
+    });
+
+    if (!isLocked) {
+      res.status(429).json({
+        code: "error",
+        message: "Hệ thống đang xử lý, vui lòng thử lại sau.",
+      });
+      return;
+    }
+
+    try {
+      session.startTransaction();
+
+      // lấy đơn hàng (Chỉ cho phép hủy khi đang PENDING hoặc PREPARING)
+      const subOrder = await SubOrder.findOne({
+        _id: subOrderId,
+        sellerId: sellerId,
+        status: { $in: ["PENDING", "PREPARING"] },
+      }).session(session);
+
+      if (!subOrder) {
+        throw new Error(
+          "Không thể hủy: Đơn hàng không tồn tại, đã giao cho vận chuyển hoặc đã bị hủy trước đó.",
+        );
+      }
+
+      // roll back tồn kho
+      if (subOrder.items && subOrder.items.length > 0) {
+        const bulkOps = subOrder.items.map((item) => ({
+          updateOne: {
+            filter: { _id: item.productId },
+            update: { $inc: { stock: item.quantity } }, // Trả lại kho
+          },
+        }));
+
+        await Product.bulkWrite(bulkOps, { session });
+      }
+
+      // 🛑update trạng thái đơn hàng
+      subOrder.status = "CANCELLED";
+      subOrder.cancelReason = cancelReason.trim();
+      subOrder.statusHistory.push({
+        status: "CANCELLED",
+        actionBy: "SELLER",
+        reason: cancelReason.trim(),
+        createdAt: new Date(),
+      });
+
+      await subOrder.save({ session });
+      await session.commitTransaction();
+
+      res.status(200).json({
+        code: "success",
+        message: "Đã hủy đơn hàng và hoàn trả tồn kho thành công.",
+      });
+    } catch (innerError: any) {
+      await session.abortTransaction();
+      throw innerError;
+    } finally {
+      await redisClient.del(lockKey);
+    }
+  } catch (error: any) {
+    console.error("[Cancel Seller Order Error]:", error);
+    const isClientError = error.message.includes("Không thể hủy");
+    if (!res.headersSent) {
+      res.status(isClientError ? 400 : 500).json({
+        code: "error",
+        message: error.message || "Lỗi hệ thống Server.",
+      });
+    }
+  } finally {
+    session.endSession();
+  }
+};
