@@ -38,4 +38,10 @@ router.delete(
   sellerControllers.deleteSellerProduct,
 );
 
+router.get(
+  "/orders",
+  authMiddleWare.verifyToken,
+  sellerControllers.getSellerOrders,
+);
+
 export default router;

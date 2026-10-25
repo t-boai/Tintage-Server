@@ -17,6 +17,9 @@ import { generateUploadSignature } from "@/helpers/cloudinary.helper";
 // model
 import Product from "@/models/products.models";
 import Categories from "@/models/categories.models";
+import SubOrder from "@/models/sub-order.model";
+import AccountUser from "@/models/account-user.model";
+import { createGHTKOrder } from "@/helpers/createGHTKOrder.helper";
 
 const escapeRegex = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -532,5 +535,114 @@ export const deleteSellerProduct = async (
     if (!res.headersSent) {
       res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
     }
+  }
+};
+
+export const getSellerOrders = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const sellerId = req.account?.id;
+    if (!sellerId) {
+      res.status(401).json({ code: "error", message: "Vui lòng đăng nhập." });
+      return;
+    }
+
+    const { tab = "all", page = "1", limit = "10", search = "" } = req.query;
+    const pageNumber = Math.max(1, parseInt(page as string, 10) || 1);
+    const limitNumber = Math.min(
+      50,
+      Math.max(1, parseInt(limit as string, 10) || 10),
+    );
+
+    let skip = (pageNumber - 1) * limitNumber;
+    if (skip > 10000) {
+      res.status(400).json({
+        code: "error",
+        message: "Phạm vi trang quá lớn. Vui lòng dùng bộ lọc ngày tháng.",
+      });
+      return;
+    }
+
+    const matchFilter: Record<string, any> = {
+      sellerId: new mongoose.Types.ObjectId(sellerId),
+    };
+
+    if (tab !== "all") {
+      matchFilter.status = (tab as string).toUpperCase();
+    }
+
+    if (typeof search === "string" && search.trim() !== "") {
+      matchFilter.orderCode = search.trim().toUpperCase();
+    }
+
+    const activeStatuses = [
+      "PENDING",
+      "PREPARING",
+      "SHIPPING",
+      "RETURNED",
+      "CANCELLED",
+    ];
+
+    const [orders, statusCounts, totalCurrentTab] = await Promise.all([
+      SubOrder.find(matchFilter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNumber)
+        .lean(),
+
+      SubOrder.aggregate([
+        {
+          $match: {
+            sellerId: new mongoose.Types.ObjectId(sellerId),
+            status: { $in: activeStatuses },
+          },
+        },
+        {
+          $group: {
+            _id: "$status",
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+
+      SubOrder.countDocuments(matchFilter),
+    ]);
+
+    const counters = {
+      pending: 0,
+      preparing: 0,
+      shipping: 0,
+      cancelled: 0,
+      returned: 0,
+    };
+
+    statusCounts.forEach((st) => {
+      const statusKey = st._id.toLowerCase() as keyof typeof counters;
+      if (counters[statusKey] !== undefined) {
+        counters[statusKey] = st.count;
+      }
+    });
+
+    const totalPages = Math.max(1, Math.ceil(totalCurrentTab / limitNumber));
+
+    res.status(200).json({
+      code: "success",
+      message: "Lấy danh sách đơn hàng thành công",
+      data: {
+        items: orders,
+        counters,
+        pagination: {
+          page: pageNumber,
+          limit: limitNumber,
+          totalItems: totalCurrentTab,
+          totalPages,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("[Get Seller Orders Error]:", error);
+    res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
   }
 };
