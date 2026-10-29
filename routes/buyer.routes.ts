@@ -14,4 +14,16 @@ router.get(
   buyerControllers.getBuyerOrders,
 );
 
+router.patch(
+  "/orders/:id/cancel",
+  authMiddleWare.verifyToken,
+  buyerControllers.cancelBuyerOrder,
+);
+
+router.patch(
+  "/orders/:id/received",
+  authMiddleWare.verifyToken,
+  buyerControllers.confirmOrderReceived,
+);
+
 export default router;

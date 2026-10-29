@@ -2,6 +2,11 @@ import { Response } from "express";
 import mongoose from "mongoose";
 import SubOrder from "@/models/sub-order.model";
 import { AccountRequest } from "@/interfaces/request.interfaces";
+import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
+import { redisClient, SAFE_UNLOCK_LUA } from "@/config/redis.config";
+import Product from "@/models/products.models";
+import { randomUUID } from "node:crypto";
+import { escrowSettlementQueue } from "@/queues/escrow.queue";
 
 export const getBuyerOrders = async (
   req: AccountRequest,
@@ -164,5 +169,206 @@ export const getBuyerOrders = async (
   } catch (error) {
     console.error("Lỗi khi lấy thông tin đơn mua:", error);
     res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
+  }
+};
+
+export const cancelBuyerOrder = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  const session = await mongoose.startSession();
+  const lockIdentifier = randomUUID();
+  const { id: subOrderId } = req.params;
+  const lockKey = `lock:suborder:${subOrderId}`;
+
+  try {
+    const buyerId = req.account?.id;
+    const { cancelReason } = req.body;
+
+    if (!buyerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res.status(400).json({ code: "error", message: "Yêu cầu không hợp lệ." });
+      return;
+    }
+
+    if (!cancelReason || cancelReason.trim().length < 3) {
+      res
+        .status(400)
+        .json({ code: "error", message: "Vui lòng nhập lý do hủy đơn." });
+      return;
+    }
+
+    // Chặn spam click
+    const isLocked = await redisClient.set(lockKey, lockIdentifier, {
+      NX: true,
+      EX: 10,
+    });
+    if (!isLocked) {
+      res.status(429).json({
+        code: "error",
+        message: "Hệ thống đang xử lý, vui lòng thử lại sau.",
+      });
+      return;
+    }
+
+    session.startTransaction();
+
+    const subOrder = await SubOrder.findOne({
+      _id: subOrderId,
+      buyerId: buyerId,
+    }).session(session);
+
+    if (!subOrder) {
+      throw new Error("Không tìm thấy đơn hàng.");
+    }
+
+    if (subOrder.status !== "PENDING") {
+      throw new Error(
+        "Không thể hủy: Đơn hàng đã được người bán xác nhận hoặc đang xử lý.",
+      );
+    }
+
+    // Hoàn trả stock
+    if (subOrder.items && subOrder.items.length > 0) {
+      const bulkOps = subOrder.items.map((item) => ({
+        updateOne: {
+          filter: { _id: item.productId },
+          update: {
+            $inc: { stock: item.quantity, salesCount: -item.quantity },
+          },
+        },
+      }));
+      await Product.bulkWrite(bulkOps, { session });
+    }
+
+    // Cập nhật trạng thái
+    subOrder.status = "CANCELLED";
+    subOrder.cancelReason = cancelReason.trim();
+    subOrder.statusHistory.push({
+      status: "CANCELLED",
+      actionBy: "BUYER",
+      reason: cancelReason.trim(),
+      createdAt: new Date(),
+    });
+
+    await subOrder.save({ session });
+    await session.commitTransaction();
+
+    const jobId = `auto-settle-${subOrderId}`;
+    escrowSettlementQueue
+      .getJob(jobId)
+      .then((job) => {
+        if (job) job.remove();
+      })
+      .catch((err) => console.error("Lỗi xóa job escrow:", err));
+
+    const redisKeysToClear = [
+      `cache:orders:seller:${subOrder.sellerId}`,
+      `cache:orders:buyer:${buyerId}`,
+    ];
+    triggerFullRevalidate("orders", redisKeysToClear, 2).catch(console.error);
+
+    res
+      .status(200)
+      .json({ code: "success", message: "Đã hủy đơn hàng thành công." });
+  } catch (error: any) {
+    await session.abortTransaction();
+    console.error("[Cancel Buyer Order Error]:", error);
+
+    const isClientError =
+      error.message.includes("Không thể hủy") ||
+      error.message.includes("Không tìm thấy");
+    res.status(isClientError ? 400 : 500).json({
+      code: "error",
+      message: isClientError ? error.message : "Lỗi hệ thống Server.",
+    });
+  } finally {
+    session.endSession();
+    await redisClient
+      .eval(SAFE_UNLOCK_LUA, { keys: [lockKey], arguments: [lockIdentifier] })
+      .catch(console.error);
+  }
+};
+
+export const confirmOrderReceived = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  const session = await mongoose.startSession();
+  const lockIdentifier = randomUUID();
+  const { id: subOrderId } = req.params;
+  const lockKey = `lock:suborder:${subOrderId}`;
+
+  try {
+    const buyerId = req.account?.id;
+
+    if (!buyerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res.status(400).json({ code: "error", message: "Yêu cầu không hợp lệ." });
+      return;
+    }
+
+    const isLocked = await redisClient.set(lockKey, lockIdentifier, {
+      NX: true,
+      EX: 10,
+    });
+    if (!isLocked) {
+      res.status(429).json({
+        code: "error",
+        message: "Hệ thống đang xử lý, vui lòng thử lại sau.",
+      });
+      return;
+    }
+
+    session.startTransaction();
+
+    // Chỉ cho phép xác nhận khi đơn đang SHIPPING hoặc DELIVERED
+    const subOrder = await SubOrder.findOne({
+      _id: subOrderId,
+      buyerId: buyerId,
+      status: { $in: ["SHIPPING", "DELIVERED"] },
+    }).session(session);
+
+    if (!subOrder) {
+      throw new Error(
+        "Đơn hàng không tồn tại hoặc chưa đến giai đoạn giao hàng.",
+      );
+    }
+
+    // Đổi trạng thái hoàn thành
+    subOrder.status = "COMPLETED";
+    subOrder.financials.settlementStatus = "SETTLED";
+    subOrder.statusHistory.push({
+      status: "COMPLETED",
+      actionBy: "BUYER",
+      reason: "Người mua đã nhận được hàng và xác nhận thành công",
+      createdAt: new Date(),
+    });
+
+    await subOrder.save({ session });
+    await session.commitTransaction();
+
+    const redisKeysToClear = [
+      `cache:orders:seller:${subOrder.sellerId}`,
+      `cache:orders:buyer:${buyerId}`,
+    ];
+    triggerFullRevalidate("orders", redisKeysToClear, 2).catch(console.error);
+
+    res.status(200).json({
+      code: "success",
+      message: "Đơn hàng đã hoàn thành thành công!",
+    });
+  } catch (error: any) {
+    await session.abortTransaction();
+    console.error("[Confirm Received Error]:", error);
+
+    const isClientError = error.message.includes("chưa đến giai đoạn");
+    res.status(isClientError ? 400 : 500).json({
+      code: "error",
+      message: isClientError ? error.message : "Lỗi hệ thống Server.",
+    });
+  } finally {
+    session.endSession();
+    await redisClient
+      .eval(SAFE_UNLOCK_LUA, { keys: [lockKey], arguments: [lockIdentifier] })
+      .catch(console.error);
   }
 };
