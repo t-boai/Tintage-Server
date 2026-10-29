@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import SubOrder from "@/models/sub-order.model";
 
 import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
+import { escrowSettlementQueue } from "@/queues/escrow.queue";
 
 export const ghtkWebhook = async (
   req: Request,
@@ -57,6 +58,19 @@ export const ghtkWebhook = async (
 
       await subOrder.save();
 
+      if (newStatus === "DELIVERED") {
+        await escrowSettlementQueue.add(
+          `auto-settle-${subOrder._id}`,
+          { subOrderId: subOrder._id },
+          {
+            delay: 3 * 24 * 60 * 60 * 1000,
+            attempts: 3,
+            backoff: { type: "exponential", delay: 5000 },
+            removeOnComplete: true,
+          },
+        );
+      }
+
       const redisKeysToClear = [
         `cache:orders:seller:${subOrder.sellerId}`,
         `cache:orders:buyer:${subOrder.buyerId}`,
@@ -69,7 +83,7 @@ export const ghtkWebhook = async (
 
     res.status(200).json({ success: true, message: "Cập nhật thành công." });
   } catch (error) {
-    console.error("[GHTK Webhook Error]:", error);
+    console.error("Lỗi Webhook GHTK:", error);
     res.status(200).json({ success: false, message: "Lỗi nội bộ." });
   }
 };
