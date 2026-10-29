@@ -26,4 +26,10 @@ router.patch(
   buyerControllers.confirmOrderReceived,
 );
 
+router.get(
+  "/orders/:id",
+  authMiddleWare.verifyToken,
+  buyerControllers.getBuyerOrderDetails,
+);
+
 export default router;

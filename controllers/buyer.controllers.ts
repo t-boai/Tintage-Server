@@ -372,3 +372,92 @@ export const confirmOrderReceived = async (
       .catch(console.error);
   }
 };
+
+export const getBuyerOrderDetails = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const buyerId = req.account?.id;
+    const { id: subOrderId } = req.params;
+
+    if (!buyerId || !mongoose.Types.ObjectId.isValid(`${subOrderId}`)) {
+      res
+        .status(400)
+        .json({ code: "error", message: "Mã đơn hàng không hợp lệ." });
+      return;
+    }
+
+    const pipeline: mongoose.PipelineStage[] = [
+      {
+        $match: {
+          _id: new mongoose.Types.ObjectId(`${subOrderId}`),
+          buyerId: new mongoose.Types.ObjectId(buyerId),
+        },
+      },
+      // Lookup bảng 'users' lấy thông tin Shop
+      {
+        $lookup: {
+          from: "users",
+          localField: "sellerId",
+          foreignField: "_id",
+          as: "sellerInfo",
+        },
+      },
+      { $unwind: { path: "$sellerInfo", preserveNullAndEmptyArrays: true } },
+
+      // Lookup bảng 'orders' lấy phương thức thanh toán
+      {
+        $lookup: {
+          from: "orders",
+          localField: "orderId",
+          foreignField: "_id",
+          as: "orderInfo",
+        },
+      },
+      { $unwind: { path: "$orderInfo", preserveNullAndEmptyArrays: true } },
+
+      {
+        $project: {
+          orderCode: 1,
+          items: 1,
+          financials: 1,
+          status: 1,
+          shippingMethod: 1,
+          shippingDetails: 1,
+          shippingAddress: 1,
+          note: 1,
+          statusHistory: 1,
+          cancelReason: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          seller: {
+            id: "$sellerInfo._id",
+            fullName: "$sellerInfo.fullName",
+            avatar: "$sellerInfo.avatar",
+            phone: "$sellerInfo.phone",
+          },
+          paymentMethod: "$orderInfo.paymentMethod",
+        },
+      },
+    ];
+
+    const [subOrder] = await SubOrder.aggregate(pipeline);
+
+    if (!subOrder) {
+      res
+        .status(404)
+        .json({ code: "error", message: "Không tìm thấy đơn hàng." });
+      return;
+    }
+
+    res.status(200).json({
+      code: "success",
+      message: "Lấy chi tiết đơn hàng thành công.",
+      data: subOrder,
+    });
+  } catch (error) {
+    console.error("Lỗi khi lấy chi tiết đơn hàng của người mua:", error);
+    res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
+  }
+};
