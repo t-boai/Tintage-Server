@@ -10,6 +10,7 @@ const router = Router();
 
 router.post("/register", userControllers.registerPost);
 router.post("/login", userControllers.loginPost);
+router.post("/google", userControllers.googleLoginPost);
 router.get("/profile", authMiddlewares.verifyToken, userControllers.profile);
 router.patch(
   "/update-profile",

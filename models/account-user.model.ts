@@ -6,16 +6,30 @@ import { IAccountUser } from "@/interfaces/iaccount-user.interfaces";
 const slug = require("mongoose-slug-updater");
 mongoose.plugin(slug);
 
-const addressSchema = new mongoose.Schema({
-  fullName: { type: String, required: true, trim: true },
-  phone: { type: String, required: true, trim: true },
-  province: { type: String, required: true, trim: true },
-  district: { type: String, required: true, trim: true },
-  ward: { type: String, required: true, trim: true },
-  fullAddress: { type: String, required: true, trim: true },
-  street: { type: String, required: true, trim: true },
-  isDefault: { type: Boolean, default: false },
-});
+const addressSchema = new mongoose.Schema(
+  {
+    fullName: { type: String, required: true, trim: true },
+    phone: { type: String, required: true, trim: true },
+    province: { type: String, required: true, trim: true },
+    district: { type: String, required: true, trim: true },
+    ward: { type: String, required: true, trim: true },
+    fullAddress: { type: String, required: true, trim: true },
+    street: { type: String, required: true, trim: true },
+    isDefault: { type: Boolean, default: false },
+  },
+  { _id: true },
+);
+
+const shopLocationSchema = new mongoose.Schema(
+  {
+    province: { type: String, required: true, trim: true },
+    district: { type: String, required: true, trim: true },
+    ward: { type: String, required: true, trim: true },
+    street: { type: String, required: true, trim: true },
+    fullAddress: { type: String, required: true, trim: true },
+  },
+  { _id: false },
+);
 
 const schema = new mongoose.Schema<IAccountUser>(
   {
@@ -43,8 +57,19 @@ const schema = new mongoose.Schema<IAccountUser>(
     },
     password: {
       type: String,
-      required: [true, "Vui lòng nhập mật khẩu"],
       select: false,
+    },
+    authProvider: {
+      type: String,
+      enum: ["local", "google"],
+      default: "local",
+      index: true,
+    },
+    googleId: {
+      type: String,
+      sparse: true,
+      unique: true,
+      index: true,
     },
     phone: {
       type: String,
@@ -70,6 +95,10 @@ const schema = new mongoose.Schema<IAccountUser>(
     address: {
       type: [addressSchema],
       default: [],
+    },
+    shopLocation: {
+      type: shopLocationSchema,
+      default: null,
     },
     refreshToken: {
       type: String,
@@ -108,6 +137,7 @@ const schema = new mongoose.Schema<IAccountUser>(
 );
 
 schema.index({ email: 1, deleted: 1, isActive: 1 });
+schema.index({ googleId: 1, deleted: 1 });
 schema.index({ isVerifiedSeller: 1, sellerRole: 1 });
 schema.index({ slug: 1, deleted: 1, isActive: 1 });
 

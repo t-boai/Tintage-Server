@@ -1,5 +1,9 @@
 import { Request, Response } from "express";
 
+//
+import axios from "axios";
+import { OAuth2Client } from "google-auth-library";
+
 // Model
 import AccountUser from "@/models/account-user.model";
 
@@ -17,7 +21,7 @@ import mongoose from "mongoose";
 
 // configs
 import { REFRESH_COOKIE_OPTIONS } from "@/config/refreshCookie-option.config";
-import { redisClient } from "@/config/redis.config";
+import { redisClient, SAFE_UNLOCK_LUA } from "@/config/redis.config";
 
 // Interface
 import { AccountRequest } from "@/interfaces/request.interfaces";
@@ -33,6 +37,31 @@ import { generateUploadSignature } from "@/helpers/cloudinary.helper";
 
 // queue
 import { fileCleanupQueue } from "@/queues/fileCleanup.queue";
+
+const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Định dạng email không hợp lệ"),
+  password: z.string().min(1, "Vui lòng nhập mật khẩu"),
+});
+
+const registerSchema = z
+  .object({
+    fullName: z
+      .string()
+      .trim()
+      .min(1, "Vui lòng nhập họ và tên")
+      .max(100, "Họ tên không vượt quá 100 ký tự"),
+    email: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .email("Định dạng email không hợp lệ"),
+    password: z.string().min(6, "Mật khẩu phải có ít nhất 6 ký tự"),
+    confirmPassword: z.string(),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Mật khẩu chưa trùng khớp. Vui lòng thử lại <3",
+    path: ["confirmPassword"],
+  });
 
 const updateProfileSchema = z
   .object({
@@ -82,21 +111,23 @@ export const registerPost = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { fullName, email, password, confirmPassword } = req.body;
+    const validationResult = registerSchema.safeParse(req.body);
 
-    if (!password || password !== confirmPassword) {
+    if (!validationResult.success) {
+      // Dùng .issues thay vì .errors để tương thích với mọi phiên bản Type của Zod
+      const errorMessage =
+        validationResult.error.issues[0]?.message || "Dữ liệu không hợp lệ";
       res.status(400).json({
         code: "error",
-        message: "Mật khẩu chưa trùng khớp. Vui lòng thử lại <3",
+        message: errorMessage,
       });
       return;
     }
 
-    const cleanEmail = email?.trim().toLowerCase();
-    const cleanFullName = fullName?.trim();
+    const { fullName, email, password } = req.body;
 
     const existAccount = await AccountUser.findOne({
-      email: cleanEmail,
+      email,
       deleted: false,
     }).lean();
 
@@ -117,9 +148,10 @@ export const registerPost = async (
 
     // Save in DB
     const newAccount = new AccountUser({
-      fullName: cleanFullName,
+      fullName,
       password: hashPassword,
-      email: cleanEmail,
+      authProvider: "local",
+      email,
       avatar: randomAvt,
     });
 
@@ -140,12 +172,23 @@ export const registerPost = async (
 
 export const loginPost = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const parseResult = loginSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        code: "error",
+        message: parseResult.error.issues[0]?.message || "Dữ liệu không hợp lệ",
+      });
+      return;
+    }
+
+    const { email, password } = parseResult.data;
 
     const existAccount = await AccountUser.findOne({
       email: email,
       deleted: false,
-    }).select("+password");
+    }).select(
+      "+password shopLocation isVerifiedSeller sellerRole fullName avatar email isActive",
+    );
 
     if (!existAccount) {
       res.status(400).json({
@@ -177,47 +220,41 @@ export const loginPost = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Create AccessToken
     const accessToken = jwt.sign(
       {
         id: existAccount.id || existAccount._id,
         email: existAccount.email,
+        role: existAccount.sellerRole, // Thêm role
+        isVerifiedSeller: existAccount.isVerifiedSeller, // Thêm chốt chặn FE
       },
       `${process.env.JWT_ACCESS_SECRET}`,
-      {
-        expiresIn: "15m",
-      },
+      { expiresIn: "15m" },
     );
 
     // Create Refresh Token
     const refreshToken = jwt.sign(
-      {
-        id: existAccount.id || existAccount._id,
-      },
+      { id: existAccount.id || existAccount._id },
       `${process.env.JWT_REFRESH_SECRET}`,
-      {
-        expiresIn: "7d",
-      },
+      { expiresIn: "7d" },
     );
 
     // Save Refresh in DB
     await AccountUser.updateOne(
-      {
-        _id: existAccount._id,
-      },
-      {
-        $set: { refreshToken: refreshToken },
-      },
+      { _id: existAccount._id },
+      { $set: { refreshToken: refreshToken } },
     );
 
     // Save Refresh Token in HTTP-Only
     res.cookie("refreshToken", refreshToken, REFRESH_COOKIE_OPTIONS);
 
+    // Đồng bộ Response data với Google Login
     const userResponse = {
       id: existAccount._id,
       fullName: existAccount.fullName,
       email: existAccount.email,
       avatar: existAccount.avatar,
+      isVerifiedSeller: existAccount.isVerifiedSeller,
+      hasShopLocation: Boolean(existAccount.shopLocation?.province),
     };
 
     res.status(200).json({
@@ -231,6 +268,162 @@ export const loginPost = async (req: Request, res: Response): Promise<void> => {
     res.status(500).json({
       code: "error",
       message: "Lỗi hệ thống Server.",
+    });
+  }
+};
+
+export const googleLoginPost = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const token = req.body.idToken;
+
+  if (!token) {
+    res
+      .status(400)
+      .json({ code: "error", message: "Thiếu mã xác thực Google." });
+    return;
+  }
+
+  try {
+    const googleRes = await axios.get(
+      "https://www.googleapis.com/oauth2/v3/userinfo",
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+
+    const payload = googleRes.data;
+
+    if (!payload || !payload.email || !payload.email_verified) {
+      res.status(400).json({
+        code: "error",
+        message: "Tài khoản Google chưa được xác thực email.",
+      });
+      return;
+    }
+
+    const { sub: googleId, email, name, picture } = payload;
+    const cleanEmail = email.toLowerCase().trim();
+
+    const lockIdentifier = randomUUID();
+    const lockKey = `lock:auth:google:${cleanEmail}`;
+    const acquired = await redisClient.set(lockKey, lockIdentifier, {
+      NX: true,
+      EX: 10,
+    });
+
+    if (!acquired) {
+      res.status(429).json({
+        code: "error",
+        message: "Hệ thống đang xử lý, vui lòng không gửi liên tục.",
+      });
+      return;
+    }
+
+    try {
+      // xử lý Account Linking & Chống Pre-ATO
+      let user = await AccountUser.findOne({
+        email: cleanEmail,
+        deleted: false,
+      });
+
+      if (!user) {
+        user = new AccountUser({
+          fullName: name || "Người dùng",
+          email: cleanEmail,
+          googleId,
+          authProvider: "google",
+          avatar: picture || `${process.env.API_AVT}${cleanEmail}`,
+          isEmailVerified: true,
+        });
+        await user.save();
+      } else {
+        let isModified = false;
+
+        if (!user.isEmailVerified) {
+          user.password = undefined;
+          user.authProvider = "google";
+          user.isEmailVerified = true;
+          user.googleId = googleId;
+          user.fullName = name || user.fullName;
+          user.avatar = picture || user.avatar;
+          isModified = true;
+        } else {
+          if (!user.googleId) {
+            user.googleId = googleId;
+            isModified = true;
+          }
+        }
+
+        if (isModified) {
+          await user.save();
+        }
+      }
+
+      if (!user.isActive) {
+        res.status(403).json({
+          code: "error",
+          message: "Tài khoản của bạn đã bị khóa bởi quản trị viên.",
+        });
+        return;
+      }
+
+      const accessToken = jwt.sign(
+        {
+          id: user._id,
+          email: user.email,
+          role: user.sellerRole,
+          isVerifiedSeller: user.isVerifiedSeller,
+        },
+        process.env.JWT_ACCESS_SECRET as string,
+        { expiresIn: "15m" },
+      );
+
+      const refreshToken = jwt.sign(
+        { id: user._id },
+        process.env.JWT_REFRESH_SECRET as string,
+        { expiresIn: "7d" },
+      );
+
+      user.refreshToken = refreshToken;
+      await user.save();
+
+      res.cookie("refreshToken", refreshToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+
+      res.status(200).json({
+        code: "success",
+        message: "Đăng nhập Google thành công.",
+        data: {
+          accessToken,
+          user: {
+            id: user._id,
+            fullName: user.fullName,
+            email: user.email,
+            avatar: user.avatar,
+            isVerifiedSeller: user.isVerifiedSeller,
+            hasShopLocation: Boolean(user.shopLocation?.province),
+          },
+        },
+      });
+    } finally {
+      await redisClient
+        .eval(SAFE_UNLOCK_LUA, {
+          keys: [lockKey],
+          arguments: [lockIdentifier],
+        })
+        .catch(console.error);
+    }
+  } catch (error) {
+    console.error("Lỗi xác thực google:", error);
+    res.status(500).json({
+      code: "error",
+      message: "Lỗi xác thực hệ thống. Vui lòng thử lại sau.",
     });
   }
 };
