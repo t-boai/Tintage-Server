@@ -11,15 +11,15 @@ import { HOME_CACHE_KEYS } from "@/config/homeCacheKey.config";
 import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
 import { fileCleanupQueue } from "@/queues/fileCleanup.queue";
 
-// helper
+// helper & const
 import { generateUploadSignature } from "@/helpers/cloudinary.helper";
+import { createGHTKOrder } from "@/helpers/createGHTKOrder.helper";
 
 // model
 import Product from "@/models/products.models";
 import Categories from "@/models/categories.models";
 import SubOrder from "@/models/sub-order.model";
 import AccountUser from "@/models/account-user.model";
-import { createGHTKOrder } from "@/helpers/createGHTKOrder.helper";
 
 const escapeRegex = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -394,7 +394,6 @@ export const createSellerProduct = async (
     });
 
     if (!isLocked) {
-      rollbackUploadedImages(req.body.images);
       res.status(429).json({
         code: "error",
         message: "Hệ thống đang xử lý, vui lòng không click nhiều lần.",
@@ -918,6 +917,75 @@ export const getOrderDetails = async (
     });
   } catch (error) {
     console.error("Lỗi khi lấy chi tiết đơn hàng:", error);
+    res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
+  }
+};
+
+const patchShopLocationSchema = z.object({
+  province: z.string().trim().min(1, "Vui lòng chọn Tỉnh/Thành phố"),
+  district: z.string().trim().min(1, "Vui lòng chọn Quận/Huyện"),
+  ward: z.string().trim().min(1, "Vui lòng chọn Phường/Xã"),
+  street: z.string().trim().min(1, "Vui lòng nhập số nhà, tên đường"),
+  fullAddress: z.string().trim().optional(),
+});
+
+export const patchShopLocation = async (
+  req: AccountRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.account?.id;
+
+    const validationResult = patchShopLocationSchema.safeParse(req.body);
+    if (!validationResult.success) {
+      const errorMessage =
+        validationResult.error.issues[0]?.message ||
+        "Dữ liệu địa chỉ không hợp lệ.";
+      res.status(400).json({ code: "error", message: errorMessage });
+      return;
+    }
+
+    const { province, district, ward, street, fullAddress } =
+      validationResult.data;
+
+    const computedFullAddress =
+      fullAddress || `${street}, ${ward}, ${district}, ${province}`;
+
+    const updatedUser = await AccountUser.findByIdAndUpdate(
+      userId,
+      {
+        $set: {
+          "shopLocation.province": province,
+          "shopLocation.district": district,
+          "shopLocation.ward": ward,
+          "shopLocation.street": street,
+          "shopLocation.fullAddress": computedFullAddress,
+          isVerifiedSeller: true,
+        },
+      },
+      {
+        new: true,
+        select: "shopLocation isVerifiedSeller",
+      },
+    ).lean();
+
+    if (!updatedUser) {
+      res.status(404).json({
+        code: "error",
+        message: "Không tìm thấy tài khoản người dùng.",
+      });
+      return;
+    }
+
+    await redisClient.del(`cache:user:${userId}`);
+
+    res.status(200).json({
+      code: "success",
+      message: "Cập nhật địa chỉ kho lấy hàng thành công.",
+      data: updatedUser.shopLocation,
+    });
+  } catch (error) {
+    console.error("Lỗi khi cập nhật địa chỉ:", error);
     res.status(500).json({ code: "error", message: "Lỗi hệ thống Server." });
   }
 };

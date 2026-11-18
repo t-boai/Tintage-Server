@@ -19,9 +19,10 @@ import { addAddressSchema } from "@/validates/addAddressSchema.validate";
 // mongoose
 import mongoose from "mongoose";
 
-// configs
+// configs & const
 import { REFRESH_COOKIE_OPTIONS } from "@/config/refreshCookie-option.config";
 import { redisClient, SAFE_UNLOCK_LUA } from "@/config/redis.config";
+import { CACHE_KEYS, CACHE_TTL } from "@/constants/cacheKeys";
 
 // Interface
 import { AccountRequest } from "@/interfaces/request.interfaces";
@@ -439,7 +440,7 @@ export const profile = async (
       return;
     }
 
-    const cacheKey = `user:profile:${userId}`;
+    const cacheKey = CACHE_KEYS.userProfile(userId);
     const cachedProfile = await redisClient.get(cacheKey);
 
     if (cachedProfile) {
@@ -479,7 +480,9 @@ export const profile = async (
     };
 
     await redisClient
-      .set(cacheKey, JSON.stringify(profileData), { EX: 600 })
+      .set(cacheKey, JSON.stringify(profileData), {
+        EX: CACHE_TTL.USER_PROFILE,
+      })
       .catch(console.error);
 
     res.status(200).json({
