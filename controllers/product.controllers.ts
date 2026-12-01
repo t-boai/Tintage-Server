@@ -137,6 +137,7 @@ export const productDetail = async (
       categories: breadcrumbs.length > 0 ? breadcrumbs : null,
       seller: product.seller
         ? {
+            id: (product.seller as any)._id.toString(),
             slug: (product.seller as any).slug,
             fullName: (product.seller as any).fullName,
             avatar: (product.seller as any).avatar || "",

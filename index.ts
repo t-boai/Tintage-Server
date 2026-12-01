@@ -4,10 +4,13 @@ import "dotenv/config";
 import "@/queues/orderExpiration.queue";
 import "@/queues/fileCleanup.queue";
 import "@/queues/escrow.queue";
+import "@/queues/chatNotification.queue";
 
+import http from "http";
 import express from "express";
 
 const app = express();
+const server = http.createServer(app);
 const port = 4000;
 
 // CORS
@@ -27,7 +30,7 @@ connect();
 
 // redis
 import { connectRedis } from "@/config/redis.config";
-connectRedis();
+import { initSocketServer } from "@/socket";
 
 // khởi tạo cronjob chạy ngầm sau khi connect DB
 import { initHotScoreCronJob } from "@/jobs/updateHotScore.job";
@@ -43,6 +46,13 @@ app.use(cookieParser());
 import routes from "@/routes/index";
 app.use("/", routes);
 
-app.listen(port, () => {
-  console.log("Running at port: ", port);
-});
+const bootstrap = async () => {
+  await connectRedis();
+  await initSocketServer(server);
+
+  server.listen(port, () => {
+    console.log("Running at port: ", port);
+  });
+};
+
+bootstrap();

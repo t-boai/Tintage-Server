@@ -89,6 +89,40 @@ export const getOtpEmailHtml = (otp: string, description: string) => {
   return baseEmailTemplate("Mã Xác Thực OTP - Tintage", bodyContent);
 };
 
+export const getOfflineChatReminderHtml = (
+  shopName: string,
+  buyerName: string,
+  lastMessage: string,
+  chatUrl: string,
+) => {
+  const bodyContent = `
+    <p style="margin: 0 0 16px 0; font-size: 18px; font-weight: 700; color: #111827;">Xin chào ${shopName},</p>
+    <p style="margin: 0 0 20px 0; color: #4B5563;">
+      Khách hàng <strong style="color: #111827;">${buyerName}</strong> vừa gửi tin nhắn cho cửa hàng của bạn trên <strong>Tintage</strong> nhưng chưa nhận được phản hồi:
+    </p>
+    
+    <div style="background-color: #FFF1F2; border-left: 4px solid #E11D48; border-radius: 0 12px 12px 0; padding: 16px 20px; margin: 24px 0;">
+      <p style="margin: 0; font-size: 14px; color: #374151; font-style: italic;">
+        "${lastMessage}"
+      </p>
+    </div>
+
+    <div style="text-align: center; margin: 32px 0;">
+      <a href="${chatUrl}" style="display: inline-block; background-color: #E11D48; color: #ffffff; font-weight: 700; font-size: 15px; text-decoration: none; padding: 14px 28px; border-radius: 10px;">
+        Trả lời khách hàng ngay
+      </a>
+    </div>
+
+    <p style="margin: 0; font-size: 13px; color: #6B7280;">
+      💡 Phản hồi nhanh giúp tăng tỷ lệ chốt đơn các sản phẩm vintage độc bản của shop bạn.
+    </p>
+  `;
+  return baseEmailTemplate(
+    "Bạn có tin nhắn mới từ khách hàng - Tintage",
+    bodyContent,
+  );
+};
+
 export const sendMail = async (
   email: string,
   subject: string,

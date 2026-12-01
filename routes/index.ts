@@ -12,6 +12,7 @@ import paymentRoutes from "@/routes/payment.routes";
 import orderRoutes from "@/routes/order.routes";
 import sellerRoutes from "@/routes/seller.routes";
 import buyerRoutes from "@/routes/buyer.routes";
+import chatRoutes from "@/routes/chat.routes";
 import webhookRoutes from "@/routes/webhook.routes";
 
 const router: Router = Router();
@@ -33,5 +34,6 @@ router.use("/order", orderRoutes);
 router.use("/seller", sellerRoutes);
 router.use("/buyer", buyerRoutes);
 router.use("/webhook", webhookRoutes);
+router.use("/chat", chatRoutes);
 
 export default router;
