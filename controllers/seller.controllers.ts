@@ -10,6 +10,7 @@ import { HOME_CACHE_KEYS } from "@/config/homeCacheKey.config";
 // queue & utils
 import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
 import { fileCleanupQueue } from "@/queues/fileCleanup.queue";
+import { invalidateShopCache } from "@/controllers/shop.controllers";
 
 // helper & const
 import { generateUploadSignature } from "@/helpers/cloudinary.helper";
@@ -260,6 +261,11 @@ export const updateSellerProduct = async (
         [HOME_CACHE_KEYS.FEATURED, HOME_CACHE_KEYS.DAILY_DISCOVER],
         2,
       ).catch(console.error);
+
+      const sellerUser = await AccountUser.findById(userId)
+        .select("slug")
+        .lean();
+      invalidateShopCache(userId, sellerUser?.slug).catch(console.error);
     }
   } catch (error) {
     console.error("[Update Seller Product Error]:", error);
@@ -450,6 +456,13 @@ export const createSellerProduct = async (
         slug: newProduct.slug,
       },
     });
+
+    if (isPublishing) {
+      const sellerUser = await AccountUser.findById(userId)
+        .select("slug")
+        .lean();
+      invalidateShopCache(userId, sellerUser?.slug).catch(console.error);
+    }
   } catch (error: any) {
     console.error("[Create Seller Product Error]:", error);
 
@@ -528,6 +541,11 @@ export const deleteSellerProduct = async (
         [HOME_CACHE_KEYS.FEATURED, HOME_CACHE_KEYS.DAILY_DISCOVER],
         2,
       ).catch(console.error);
+
+      const sellerUser = await AccountUser.findById(userId)
+        .select("slug")
+        .lean();
+      invalidateShopCache(userId, sellerUser?.slug).catch(console.error);
     }
   } catch (error: any) {
     console.error("Delete Seller Product Error:", error);
@@ -861,6 +879,11 @@ export const cancelSellerOrder = async (
       await subOrder.save({ session });
       await session.commitTransaction();
 
+      const sellerUser = await AccountUser.findById(sellerId)
+        .select("slug")
+        .lean();
+      invalidateShopCache(sellerId, sellerUser?.slug).catch(console.error);
+
       res.status(200).json({
         code: "success",
         message: "Đã hủy đơn hàng và hoàn trả tồn kho thành công.",
@@ -965,7 +988,7 @@ export const patchShopLocation = async (
       },
       {
         new: true,
-        select: "shopLocation isVerifiedSeller",
+        select: "slug shopLocation isVerifiedSeller",
       },
     ).lean();
 
@@ -978,6 +1001,10 @@ export const patchShopLocation = async (
     }
 
     await redisClient.del(`cache:user:${userId}`);
+
+    if (updatedUser.slug) {
+      await redisClient.del(`shop:profile:${updatedUser.slug}`);
+    }
 
     res.status(200).json({
       code: "success",

@@ -9,6 +9,7 @@ import {
   processOrderSuccess,
   cancelOrderAndRestock,
 } from "@/services/order.service";
+import { invalidateShopCache } from "@/controllers/shop.controllers";
 
 // configs & utils
 import { redisClient, SAFE_UNLOCK_LUA } from "@/config/redis.config";
@@ -17,6 +18,7 @@ import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
 
 // models
 import Order from "@/models/order.model";
+import SubOrder from "@/models/sub-order.model";
 import PaymentTransaction from "@/models/payment-transaction.model";
 import { checkMomoOrderStatus } from "@/services/momo.service";
 
@@ -78,6 +80,16 @@ const orderExpirationWorker = new Worker(
           [HOME_CACHE_KEYS.FEATURED, HOME_CACHE_KEYS.DAILY_DISCOVER],
           2,
         ).catch(console.error);
+
+        const subOrders = await SubOrder.find({ orderCode })
+          .select("sellerId")
+          .lean();
+        const uniqueSellerIds = [
+          ...new Set(subOrders.map((s) => s.sellerId.toString())),
+        ];
+        for (const sId of uniqueSellerIds) {
+          invalidateShopCache(sId).catch(console.error);
+        }
       }
     } finally {
       await redisClient

@@ -50,7 +50,7 @@ export const productDetail = async (
       .populate({
         path: "seller",
         select:
-          "_id fullName slug avatar isVerifiedSeller sellerRole sellerRating createdAt",
+          "_id fullName slug avatar isVerifiedSeller sellerRole sellerRating reviewCount shopLocation.province createdAt",
       })
       .lean();
 
@@ -145,6 +145,7 @@ export const productDetail = async (
             sellerRole: (product.seller as any).sellerRole || "individual",
             sellerRating: (product.seller as any).sellerRating || 5.0,
             reviewCount: (product.seller as any).reviewCount || 0,
+            province: (product.seller as any).shopLocation?.province || "",
             totalProducts: sellerTotalProducts,
             joinedAt: (product.seller as any).createdAt,
             joinedTime: formatJoinedTime((product.seller as any).createdAt),

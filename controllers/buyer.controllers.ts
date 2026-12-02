@@ -1,10 +1,18 @@
 import { Response } from "express";
 import mongoose from "mongoose";
+
+// mode;s
 import SubOrder from "@/models/sub-order.model";
+import AccountUser from "@/models/account-user.model";
+import Product from "@/models/products.models";
+
+// interfaces & utils
 import { AccountRequest } from "@/interfaces/request.interfaces";
 import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
+
+// controller & config
+import { invalidateShopCache } from "@/controllers/shop.controllers";
 import { redisClient, SAFE_UNLOCK_LUA } from "@/config/redis.config";
-import Product from "@/models/products.models";
 import { randomUUID } from "node:crypto";
 import { escrowSettlementQueue } from "@/queues/escrow.queue";
 
@@ -252,6 +260,13 @@ export const cancelBuyerOrder = async (
 
     await subOrder.save({ session });
     await session.commitTransaction();
+
+    const sellerUser = await AccountUser.findById(subOrder.sellerId)
+      .select("slug")
+      .lean();
+    invalidateShopCache(subOrder.sellerId.toString(), sellerUser?.slug).catch(
+      console.error,
+    );
 
     const jobId = `auto-settle-${subOrderId}`;
     escrowSettlementQueue

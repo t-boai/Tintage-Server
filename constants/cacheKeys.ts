@@ -8,13 +8,18 @@ export const CACHE_KEYS = {
   productUploadThrottle: (userId: string) =>
     `throttle:product_upload_sig:${userId}`,
 
+  // Public Shop Profile & Catalog
+  shopProfile: (slug: string) => `shop:profile:${slug}`,
+  shopProductsVersion: (shopId: string) => `shop:products:ver:${shopId}`,
+  shopProductsList: (shopId: string, version: string, queryHash: string) =>
+    `shop:products:${shopId}:v${version}:${queryHash}`,
+  shopPublicRateLimit: (ip: string) => `ratelimit:public_shop:${ip}`,
+
   // Chat
   chatConvMembers: (conversationId: string) =>
     `chat:conv:members:${conversationId}`,
   chatIdempotency: (clientMessageId: string) => `chat:idem:${clientMessageId}`,
   chatUnreadTotal: (userId: string) => `chat:unread:total:${userId}`,
-
-  // Chat
   chatRateLimit: (userId: string) => `chat:ratelimit:${userId}`,
   chatUserSockets: (userId: string) => `chat:sockets:${userId}`,
   chatUploadThrottle: (userId: string) => `throttle:chat_upload_sig:${userId}`,
@@ -25,6 +30,11 @@ export const CACHE_TTL = {
   GOOGLE_AUTH_LOCK: 10,
   CREATE_PRODUCT_LOCK: 3,
   UPLOAD_THROTTLE: 60,
+
+  // Public Shop TTL
+  SHOP_PROFILE: 600, // 10 phút
+  SHOP_PRODUCTS_LIST: 180, // 3 phút
+  SHOP_RATE_WINDOW: 60, // 60 giây
 
   // Chat TTL
   CHAT_CONV_MEMBERS: 3600, // 1 giờ

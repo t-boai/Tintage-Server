@@ -131,7 +131,7 @@ export const initCheckoutSession = async (
         productId: dbProduct._id.toString(),
         name: dbProduct.name,
         slug: dbProduct.slug,
-        image: dbProduct.images?.[0] || "",
+        image: dbProduct.images?.[0]?.url || "",
         price: dbProduct.price,
         quantity: validQuantity,
         size: dbProduct.size || "Mặc định",

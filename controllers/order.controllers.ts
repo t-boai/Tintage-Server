@@ -21,6 +21,7 @@ import {
   processOrderSuccess,
 } from "@/services/order.service";
 import { triggerFullRevalidate } from "@/utils/revalidateFE.utils";
+import { invalidateShopCache } from "@/controllers/shop.controllers";
 
 // models
 import Order from "@/models/order.model";
@@ -28,6 +29,7 @@ import PaymentTransaction from "@/models/payment-transaction.model";
 import Cart from "@/models/carts.models";
 import SubOrder from "@/models/sub-order.model";
 import Product from "@/models/products.models";
+import AccountUser from "@/models/account-user.model";
 import { orderExpirationQueue } from "@/queues/orderExpiration.queue";
 
 const placeOrderSchema = z.object({
@@ -354,6 +356,22 @@ export const placeOrder = async (
     .eval(SAFE_UNLOCK_LUA, { keys: [lockKey], arguments: [lockIdentifier] })
     .catch(console.error);
 
+  if (sessionData?.subOrders?.length > 0) {
+    const sellerIds = [
+      ...new Set(
+        sessionData.subOrders.map((sub: any) => String(sub.sellerInfo.id)),
+      ),
+    ] as string[];
+    const sellers = await AccountUser.find({ _id: { $in: sellerIds } })
+      .select("_id slug")
+      .lean();
+    for (const seller of sellers) {
+      invalidateShopCache(seller._id.toString(), seller.slug).catch(
+        console.error,
+      );
+    }
+  }
+
   if (paymentMethod !== "COD") {
     orderExpirationQueue
       .add(
@@ -656,6 +674,23 @@ export const syncPaymentStatus = async (
           [HOME_CACHE_KEYS.FEATURED, HOME_CACHE_KEYS.DAILY_DISCOVER],
           2,
         ).catch(console.error);
+
+        const subOrders = await SubOrder.find({ orderCode: baseOrderCode })
+          .select("sellerId")
+          .lean();
+        const uniqueSellerIds = [
+          ...new Set(subOrders.map((s) => s.sellerId.toString())),
+        ];
+        const sellers = await AccountUser.find({
+          _id: { $in: uniqueSellerIds },
+        })
+          .select("_id slug")
+          .lean();
+        for (const seller of sellers) {
+          invalidateShopCache(seller._id.toString(), seller.slug).catch(
+            console.error,
+          );
+        }
       }
       const nextStatus = resultCode === 0 ? "PROCESSING" : "CANCELLED";
       res.status(200).json({ code: "success", data: { status: nextStatus } });
