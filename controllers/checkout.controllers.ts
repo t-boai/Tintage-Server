@@ -63,6 +63,7 @@ export const initCheckoutSession = async (
         price: 1,
         stock: 1,
         seller: 1,
+        image: 1,
         images: { $slice: 1 },
         size: 1,
         location: 1,
@@ -127,11 +128,19 @@ export const initCheckoutSession = async (
       const sellerData = dbProduct.seller as any;
       const sellerId = sellerData._id.toString();
 
+      const rawFirstImage =
+        dbProduct.images?.[0] ||
+        (dbProduct as { image?: string | { url?: string } }).image;
+      const productImageUrl =
+        typeof rawFirstImage === "string"
+          ? rawFirstImage
+          : rawFirstImage?.url || "";
+
       const formattedItem: SubOrderItem = {
         productId: dbProduct._id.toString(),
         name: dbProduct.name,
         slug: dbProduct.slug,
-        image: dbProduct.images?.[0]?.url || "",
+        image: productImageUrl,
         price: dbProduct.price,
         quantity: validQuantity,
         size: dbProduct.size || "Mặc định",
