@@ -169,6 +169,8 @@ export const productsFeatured = async (
                       isVerifiedSeller: 1,
                       sellerRole: 1,
                       sellerRating: 1,
+                      "shopLocation.province": 1,
+                      address: 1,
                     },
                   },
                 ],
@@ -189,6 +191,16 @@ export const productsFeatured = async (
               item.createdAt,
             );
 
+            const defaultAddr = Array.isArray(item.sellerInfo?.address)
+              ? item.sellerInfo.address.find((a: any) => a.isDefault) ||
+                item.sellerInfo.address[0]
+              : null;
+
+            const sellerProvince =
+              item.sellerInfo?.shopLocation?.province ||
+              defaultAddr?.province ||
+              "";
+
             return {
               id: item._id.toString(),
               brand: item.brand,
@@ -199,7 +211,7 @@ export const productsFeatured = async (
               isNew: actuallyNew,
               image: item.images[0] || "",
               originalPrice: item.originalPrice,
-              location: item.location,
+              location: sellerProvince,
               slug: item.slug,
               salesCount: item.salesCount,
               category: item.categoryInfo
@@ -217,6 +229,7 @@ export const productsFeatured = async (
                     isVerifiedSeller: item.sellerInfo.isVerifiedSeller || false,
                     sellerRole: item.sellerInfo.sellerRole || "individual",
                     sellerRating: item.sellerInfo.sellerRating || 5.0,
+                    province: item.sellerInfo.shopLocation?.province || "",
                   }
                 : null,
             };
@@ -336,6 +349,8 @@ export const dailyDiscover = async (
                       isVerifiedSeller: 1,
                       sellerRole: 1,
                       sellerRating: 1,
+                      "shopLocation.province": 1,
+                      address: 1,
                     },
                   },
                 ],
@@ -356,6 +371,16 @@ export const dailyDiscover = async (
               item.createdAt,
             );
 
+            const defaultAddr = Array.isArray(item.sellerInfo?.address)
+              ? item.sellerInfo.address.find((a: any) => a.isDefault) ||
+                item.sellerInfo.address[0]
+              : null;
+
+            const sellerProvince =
+              item.sellerInfo?.shopLocation?.province ||
+              defaultAddr?.province ||
+              "";
+
             return {
               id: item._id.toString(),
               brand: item.brand,
@@ -366,7 +391,7 @@ export const dailyDiscover = async (
               isNew: actuallyNew,
               image: item.images[0] || "",
               originalPrice: item.originalPrice,
-              location: item.location,
+              location: sellerProvince,
               slug: item.slug,
               salesCount: item.salesCount,
               category: item.categoryInfo
@@ -384,6 +409,7 @@ export const dailyDiscover = async (
                     isVerifiedSeller: item.sellerInfo.isVerifiedSeller || false,
                     sellerRole: item.sellerInfo.sellerRole || "individual",
                     sellerRating: item.sellerInfo.sellerRating || 5.0,
+                    province: item.sellerInfo.shopLocation?.province || "",
                   }
                 : null,
             };

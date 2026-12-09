@@ -426,10 +426,13 @@ export const createSellerProduct = async (
 
     const validatedData = parseResult.data;
 
-    const categoryExists = await Categories.exists({
-      _id: validatedData.category,
-      deleted: false,
-    });
+    const [categoryExists, sellerUser] = await Promise.all([
+      Categories.exists({
+        _id: validatedData.category,
+        deleted: false,
+      }),
+      AccountUser.findById(userId).select("slug shopLocation.province").lean(),
+    ]);
 
     if (!categoryExists) {
       rollbackUploadedImages(req.body.images);
@@ -441,9 +444,21 @@ export const createSellerProduct = async (
       return;
     }
 
+    if (isPublishing && !sellerUser?.shopLocation?.province) {
+      rollbackUploadedImages(req.body.images);
+
+      res.status(400).json({
+        code: "MISSING_SHOP_LOCATION",
+        message:
+          "Vui lòng cập nhật địa chỉ kho lấy hàng trước khi đăng bán sản phẩm.",
+      });
+      return;
+    }
+
     const newProduct = await Product.create({
       ...validatedData,
       seller: userId,
+      location: sellerUser?.shopLocation?.province || "",
     });
 
     res.status(201).json({
@@ -458,9 +473,6 @@ export const createSellerProduct = async (
     });
 
     if (isPublishing) {
-      const sellerUser = await AccountUser.findById(userId)
-        .select("slug")
-        .lean();
       invalidateShopCache(userId, sellerUser?.slug).catch(console.error);
     }
   } catch (error: any) {
@@ -978,16 +990,18 @@ export const patchShopLocation = async (
       userId,
       {
         $set: {
-          "shopLocation.province": province,
-          "shopLocation.district": district,
-          "shopLocation.ward": ward,
-          "shopLocation.street": street,
-          "shopLocation.fullAddress": computedFullAddress,
+          shopLocation: {
+            province,
+            district,
+            ward,
+            street,
+            fullAddress: computedFullAddress,
+          },
           isVerifiedSeller: true,
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         select: "slug shopLocation isVerifiedSeller",
       },
     ).lean();
@@ -1002,8 +1016,13 @@ export const patchShopLocation = async (
 
     await redisClient.del(`cache:user:${userId}`);
 
-    if (updatedUser.slug) {
-      await redisClient.del(`shop:profile:${updatedUser.slug}`);
+    if (userId) {
+      Product.updateMany(
+        { seller: userId, deleted: false },
+        { $set: { location: province } },
+      ).catch((err) => console.error("[Sync Product Location Error]:", err));
+
+      invalidateShopCache(userId, updatedUser.slug).catch(console.error);
     }
 
     res.status(200).json({

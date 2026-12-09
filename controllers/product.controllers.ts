@@ -122,7 +122,10 @@ export const productDetail = async (
       condition: product.condition ? `Độ mới ${product.condition}%` : null,
       size: product.size || null,
       images: product.images || [],
-      location: product.location,
+      location:
+        (product.seller as any)?.shopLocation?.province ||
+        product.location ||
+        "",
       description: product.description || "",
       material: product.material || "",
       stock: product.stock,
@@ -293,6 +296,7 @@ export const recommendations = async (
                     isVerifiedSeller: 1,
                     sellerRole: 1,
                     sellerRating: 1,
+                    "shopLocation.province": 1,
                   },
                 },
               },
@@ -307,44 +311,50 @@ export const recommendations = async (
     const rawProducts = result[0]?.data || [];
     const totalPages = Math.ceil(totalItems / limit);
 
-    const productsFinal = rawProducts.map((item: any) => ({
-      id: item._id.toString(),
-      brand: item.brand,
-      name: item.name,
-      price: item.price,
-      originalPrice: item.originalPrice || 0,
-      discount: item.discount || 0,
-      condition: item.condition ? `Độ mới ${item.condition}%` : null,
-      size: item.size || null,
-      material: item.material || "",
-      isNew: isActuallyNew(item.isNewProduct, item.createdAt),
-      image: item.image || "",
-      slug: item.slug,
-      stock: item.stock,
-      gender: item.gender,
-      colors: item.colors,
-      location: item.location,
-      salesCount: item.salesCount || 0,
-      likesCount: item.likesCount || 0,
-      category: item.categoryInfo
-        ? {
-            id: item.categoryInfo._id.toString(),
-            name: item.categoryInfo.name,
-            slug: item.categoryInfo.slug,
-          }
-        : null,
-      seller: item.sellerInfo
-        ? {
-            id: item.sellerInfo._id.toString(),
-            slug: item.sellerInfo.slug || null,
-            fullName: item.sellerInfo.fullName,
-            avatar: item.sellerInfo.avatar || "",
-            isVerified: item.sellerInfo.isVerifiedSeller || false,
-            role: item.sellerInfo.sellerRole || "individual",
-            rating: item.sellerInfo.sellerRating || 5.0,
-          }
-        : null,
-    }));
+    const productsFinal = rawProducts.map((item: any) => {
+      const sellerProvince =
+        item.sellerInfo?.shopLocation?.province || item.location || "";
+
+      return {
+        id: item._id.toString(),
+        brand: item.brand,
+        name: item.name,
+        price: item.price,
+        originalPrice: item.originalPrice || 0,
+        discount: item.discount || 0,
+        condition: item.condition ? `Độ mới ${item.condition}%` : null,
+        size: item.size || null,
+        material: item.material || "",
+        isNew: isActuallyNew(item.isNewProduct, item.createdAt),
+        image: item.image || "",
+        slug: item.slug,
+        stock: item.stock,
+        gender: item.gender,
+        colors: item.colors,
+        location: sellerProvince,
+        salesCount: item.salesCount || 0,
+        likesCount: item.likesCount || 0,
+        category: item.categoryInfo
+          ? {
+              id: item.categoryInfo._id.toString(),
+              name: item.categoryInfo.name,
+              slug: item.categoryInfo.slug,
+            }
+          : null,
+        seller: item.sellerInfo
+          ? {
+              id: item.sellerInfo._id.toString(),
+              slug: item.sellerInfo.slug || null,
+              fullName: item.sellerInfo.fullName,
+              avatar: item.sellerInfo.avatar || "",
+              isVerifiedSeller: item.sellerInfo.isVerifiedSeller || false,
+              sellerRole: item.sellerInfo.sellerRole || "individual",
+              sellerRating: item.sellerInfo.sellerRating || 5.0,
+              province: item.sellerInfo.shopLocation?.province || "",
+            }
+          : null,
+      };
+    });
 
     res.setHeader(
       "Cache-Control",
@@ -516,8 +526,6 @@ export const searchProducts = async (
       deepFilterMatchStage.condition = {
         $gte: parseInt(condition as string, 10) || 0,
       };
-    if (location && typeof location === "string")
-      deepFilterMatchStage.location = location.trim();
     if (minPrice || maxPrice) {
       deepFilterMatchStage.price = {};
       if (minPrice)
@@ -527,7 +535,6 @@ export const searchProducts = async (
     }
 
     // sort
-
     let sortStage: any = { isFeatured: -1, createdAt: -1 };
     if (sort) {
       switch (sort) {
@@ -561,20 +568,14 @@ export const searchProducts = async (
       ...deepFilterMatchStage,
     };
 
-    // Đếm tổng số
-    const countPromise = Product.countDocuments(fullMatchStage);
-
-    // Lấy danh sách sản phẩm
     const productPipeline: any[] = [{ $match: fullMatchStage }];
     if (baseMatchStage.$text)
       productPipeline.push(
         { $addFields: { score: { $meta: "textScore" } } },
         { $match: { score: { $gt: 0.5 } } },
       );
+
     productPipeline.push(
-      { $sort: sortStage },
-      { $skip: skip },
-      { $limit: limit },
       {
         $lookup: {
           from: "users",
@@ -584,6 +585,32 @@ export const searchProducts = async (
         },
       },
       { $unwind: { path: "$sellerInfo", preserveNullAndEmptyArrays: true } },
+    );
+
+    const hasLocationFilter =
+      typeof location === "string" && location.trim() !== "";
+    if (hasLocationFilter) {
+      const targetLocation = location.trim();
+      productPipeline.push({
+        $match: {
+          $or: [
+            { "sellerInfo.shopLocation.province": targetLocation },
+            { location: targetLocation },
+          ],
+        },
+      });
+    }
+
+    const countPromise = hasLocationFilter
+      ? Product.aggregate([...productPipeline, { $count: "total" }]).then(
+          (res) => res[0]?.total || 0,
+        )
+      : Product.countDocuments(fullMatchStage);
+
+    productPipeline.push(
+      { $sort: sortStage },
+      { $skip: skip },
+      { $limit: limit },
       {
         $project: {
           _id: 1,
@@ -611,13 +638,15 @@ export const searchProducts = async (
             fullName: 1,
             avatar: 1,
             isVerifiedSeller: 1,
+            sellerRole: 1,
+            sellerRating: 1,
+            "shopLocation.province": 1,
           },
         },
       },
     );
     const productPromise = Product.aggregate(productPipeline);
 
-    // Đếm thương hiệu động theo Keyword và Danh mục
     let brandPromise: Promise<any> = Promise.resolve([]);
     if (isGetFilters) {
       const brandPipeline: any[] = [
@@ -647,6 +676,9 @@ export const searchProducts = async (
 
     const productsFinal = rawProducts.map((item: any) => {
       const catObj = catDict.get(item.category?.toString());
+      const sellerProvince =
+        item.sellerInfo?.shopLocation?.province || item.location || "";
+
       return {
         id: item._id?.toString() || "",
         brand: item.brand,
@@ -662,14 +694,23 @@ export const searchProducts = async (
         isNew: isActuallyNew(item.isNewProduct, item.createdAt),
         image: item.images?.[0] || item.image || "",
         slug: item.slug,
-        location: item.location,
+        location: sellerProvince,
         salesCount: item.salesCount || 0,
         likesCount: item.likesCount || 0,
         categoryInfo: catObj
           ? { _id: catObj._id, name: catObj.name, slug: catObj.slug }
           : null,
         seller: item.sellerInfo
-          ? { ...item.sellerInfo, id: item.sellerInfo._id?.toString() }
+          ? {
+              id: item.sellerInfo._id?.toString(),
+              slug: item.sellerInfo.slug,
+              fullName: item.sellerInfo.fullName,
+              avatar: item.sellerInfo.avatar || "",
+              isVerifiedSeller: item.sellerInfo.isVerifiedSeller || false,
+              sellerRole: item.sellerInfo.sellerRole || "individual",
+              sellerRating: item.sellerInfo.sellerRating || 5.0,
+              province: item.sellerInfo.shopLocation?.province || "",
+            }
           : null,
       };
     });
