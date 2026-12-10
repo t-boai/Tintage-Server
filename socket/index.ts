@@ -24,6 +24,7 @@ import AccountUser from "@/models/account-user.model";
 // queue
 import { chatNotificationQueue } from "@/queues/chatNotification.queue";
 import { fileCleanupQueue } from "@/queues/fileCleanup.queue";
+import { ALLOWED_ORIGINS } from "@/config/cors.config";
 
 interface AuthenticatedSocket extends Socket {
   userId?: string;
@@ -115,7 +116,7 @@ const getConversationMembers = async (
 export const initSocketServer = async (httpServer: HttpServer) => {
   const io = new Server(httpServer, {
     cors: {
-      origin: "http://localhost:3000",
+      origin: ALLOWED_ORIGINS,
       methods: ["GET", "POST"],
       credentials: true,
     },

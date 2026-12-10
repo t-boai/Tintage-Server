@@ -1,9 +1,11 @@
 import { CookieOptions } from "express";
 
+const isProduction = process.env.NODE_ENV === "production";
+
 export const REFRESH_COOKIE_OPTIONS: CookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
+  secure: isProduction,
+  sameSite: isProduction ? "none" : "lax",
   path: "/auth",
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };

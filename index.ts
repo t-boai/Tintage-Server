@@ -10,14 +10,17 @@ import http from "http";
 import express from "express";
 
 const app = express();
+app.set("trust proxy", 1);
+
 const server = http.createServer(app);
-const port = 4000;
+const port = process.env.PORT || 4000;
 
 // CORS
 import cors from "cors";
+
 app.use(
   cors({
-    origin: "http://localhost:3000",
+    origin: ALLOWED_ORIGINS,
     methods: ["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "x-idempotency-key"],
     credentials: true, //Cho phép gửi cookie
@@ -44,6 +47,7 @@ app.use(cookieParser());
 
 // Setup Routes
 import routes from "@/routes/index";
+import { ALLOWED_ORIGINS } from "@/config/cors.config";
 app.use("/", routes);
 
 const bootstrap = async () => {
